@@ -121,7 +121,7 @@
     <button class="sec ancho" id="btnManual" type="button">⌨️ Escribir nº de pedido</button>
     <div id="manual" class="nombre" style="display:none">
       <b>Número de pedido</b> <span class="nota">El de la etiqueta o la tarjeta.</span>
-      <input id="numPedido" inputmode="numeric" placeholder="Ej. 18571" autocomplete="off">
+      <input id="numPedido" inputmode="text" autocapitalize="characters" placeholder="Ej. 18571 o M1248" autocomplete="off">
       <button id="buscarPedido" type="button">Buscar</button>
       <div id="piezas"></div>
     </div>
@@ -309,7 +309,7 @@ $('guardarNombre').onclick = function () {
 // ------------------------------------------------------------------ el pedido (QR de la etiqueta de control)
 
 function codigoDe(texto) {  // de la URL del QR saca «pedido-pieza.firma»
-  var m = String(texto || '').match(/(\d{3,7}-\d{3,7}\.[0-9a-f]{10})/);
+  var m = String(texto || '').match(/(M?\d{3,7}-\d{3,7}\.[0-9a-f]{10})/);
   return m ? m[1] : '';
 }
 
@@ -322,7 +322,7 @@ function cabecera() {
     $('otro').style.display = 'none';
     return;
   }
-  var m = P.match(/^(\d+)-(\d+)\./);
+  var m = P.match(/^(M?\d+)-(\d+)\./);
   $('sub').textContent = m ? 'Pedido · pieza' : 'Paquete nuevo';
   $('cod').textContent = m ? m[1] + ' · ' + m[2] : 'Se leerá de la etiqueta';
   $('cod').className = m ? 'cod' : 'cod vacio';
@@ -549,17 +549,22 @@ $('btnManual').onclick = function () {
 };
 $('numPedido').onkeydown = function (e) { if (e.key === 'Enter') $('buscarPedido').onclick(); };
 $('buscarPedido').onclick = function () {
-  var n = $('numPedido').value.replace(/\D/g, '');
-  if (n.length < 3) { $('piezas').innerHTML = '<span class="nota err">Escribe el número de pedido.</span>'; return; }
+  var n = $('numPedido').value.toUpperCase().replace(/[^M0-9]/g, '');   // 25-11: también «M1248»
+  if (n.replace(/\D/g, '').length < 3) { $('piezas').innerHTML = '<span class="nota err">Escribe el número de pedido.</span>'; return; }
   $('piezas').innerHTML = '<span class="nota">Buscando…</span>';
   google.script.run
     .withSuccessHandler(function (lista) {
       $('piezas').innerHTML = '';
-      if (!lista || !lista.length) { $('piezas').innerHTML = '<span class="nota err">No encuentro el pedido ' + n + ' entre los paquetes abiertos.</span>'; return; }
-      if (lista.length === 1) { elegirManual(lista[0].codigo); return; }
+      if (!lista || !lista.length) { $('piezas').innerHTML = '<span class="nota err">No encuentro el pedido ' + n + ' en Trello (ni abierto ni archivado). Revisa el número.</span>'; return; }
+      // 27-11: también los archivados (las fotos se adjuntan a la tarjeta igualmente)
+      if (lista.length === 1) {
+        elegirManual(lista[0].codigo);
+        if (lista[0].archivada) msg('La tarjeta del pedido ' + n + ' ya está archivada: las fotos se adjuntan igualmente.');
+        return;
+      }
       lista.forEach(function (x) {
         var b = document.createElement('button'); b.type = 'button';
-        b.innerHTML = '<b>Pieza ' + x.pieza + '</b> · ' + x.nombre;
+        b.innerHTML = '<b>Pieza ' + x.pieza + '</b> · ' + x.nombre + (x.archivada ? ' <i>(archivada)</i>' : '');
         b.onclick = function () { elegirManual(x.codigo); };
         $('piezas').appendChild(b);
       });
@@ -765,11 +770,15 @@ function seguirEnvio() {
   msg('Enviando…');
   google.script.run
     .withSuccessHandler(function (r) {
+      // 27-11: si algún pedido no tiene tarjeta en Trello, se dice aquí (antes salía «enviado» y nadie se enteraba)
+      var falta = (r && r.sinTarjeta) || [];
+      var aviso = falta.length ? ' ⚠️ Pero no encuentro en Trello la tarjeta del pedido ' + falta.join(', ') +
+                                  ': las fotos no se adjuntarán. Avisa a Carme.' : '';
       if (MODO === 'entrega') {
         var n = ENTREGA.codigos.length;
         enviando = false; fotos = []; ENTREGA.codigos = []; $('obs').value = ''; diag.fotos = []; diag.errores = [];
         pintarEntrega(); cabecera(); pintar();
-        msg('✔ ' + (n ? n + ' paquete(s) entregados' : 'Hoja de control enviada') + ' con ' + r.fotos + ' foto(s). Ya está.');
+        msg('✔ ' + (n ? n + ' paquete(s) entregados' : 'Hoja de control enviada') + ' con ' + r.fotos + ' foto(s). Ya está.' + aviso, !!aviso);
         return;
       }
       enviando = false; fotos = []; diag.fotos = []; diag.errores = []; diag.recargas = 0;
@@ -779,7 +788,7 @@ function seguirEnvio() {
       if (MODO === 'paquete') { P = ''; cabecera(); }  // listo para el siguiente paquete, sin salir de la página
       pintar();
       msg('✔ ' + (MODO === 'paquete' ? 'Pedido ' + pedido.split('-')[0] + ': ' : '') + r.fotos + ' foto(s) enviadas.' +
-          (MODO === 'paquete' ? ' Siguiente paquete.' : ' Ya está.'));
+          (MODO === 'paquete' ? ' Siguiente paquete.' : ' Ya está.') + aviso, !!aviso);
     })
     .withFailureHandler(function (e) { enviando = false; pintar(); msg('Error: ' + String(e && e.message || e).replace(/^Error:\s*/, '') + ' Vuelve a pulsar Enviar.', true); })
     .guardar(datos);
